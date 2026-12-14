@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Winpepper.Audio;
 
 public static class CaptureTail
@@ -12,13 +10,15 @@ public static class CaptureTail
 
     public static async Task<(float[] Samples, int TailMs, int MicStopMs)> FinishSessionAsync(
         this IWarmAudioRecorder recorder, DateTimeOffset releasedAt, CancellationToken ct,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, TimeProvider? clock = null)
     {
-        var timer = Stopwatch.StartNew();
+        ArgumentNullException.ThrowIfNull(recorder);
+        clock ??= TimeProvider.System;
+        var started = clock.GetTimestamp();
         try
         {
             delay ??= Task.Delay;
-            await delay(Remaining(DateTimeOffset.UtcNow - releasedAt), ct).ConfigureAwait(false);
+            await delay(Remaining(clock.GetUtcNow() - releasedAt), ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
@@ -26,9 +26,9 @@ public static class CaptureTail
             recorder.StopSession();
             throw;
         }
-        var tailMs = (int)timer.ElapsedMilliseconds;
-        timer.Restart();
+        var stop = clock.GetTimestamp();
+        var tailMs = (int)clock.GetElapsedTime(started, stop).TotalMilliseconds;
         var samples = recorder.StopSession();
-        return (samples, tailMs, (int)timer.ElapsedMilliseconds);
+        return (samples, tailMs, (int)clock.GetElapsedTime(stop).TotalMilliseconds);
     }
 }

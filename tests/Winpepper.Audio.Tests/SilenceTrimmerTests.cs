@@ -823,6 +823,16 @@ public class SilenceTrimmerTests
     }
 
     [Fact]
+    public void DelayedStartCueAloneIsSilentAndDoesNotCountAsSpeech()
+    {
+        var buf = Join(Dc(0.001, 1440), Dc(0.05, 140), Dc(0.001, 600));
+        var r = SilenceTrimmer.Trim(buf, StartCueGateMask.ComputeMaskMs(1000, 150, true),
+            StartCueGateMask.ComputeCueBudgetMs(150, true), 1000);
+        r.IsSilent.ShouldBeTrue();
+        r.HeadSpeechAtMs.ShouldBeNull();
+    }
+
+    [Fact]
     public void Trim_SpeechOnlyInsideCuePickupWindow_OmitsHeadFields()
     {
         // The only clear-tier energy is where the cue lands: frames 50-56

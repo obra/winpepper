@@ -21,6 +21,7 @@ public sealed class FakeCaptureSource : ICaptureSource
     public string DeviceId { get; }
     public bool Disposed => _disposed;
     public bool Started { get; private set; }
+    public Action? OnDispose { get; init; }
     public bool ThrowOnStart { get; set; }
 
     /// <summary>Simulated capture-callback thread id (set by tests that model self-join scenarios).</summary>
@@ -51,5 +52,6 @@ public sealed class FakeCaptureSource : ICaptureSource
     {
         DisposedOnThreadId = Environment.CurrentManagedThreadId;
         _disposed = true;
+        OnDispose?.Invoke();
     }
 }

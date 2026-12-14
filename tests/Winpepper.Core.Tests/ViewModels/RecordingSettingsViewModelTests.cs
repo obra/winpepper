@@ -52,6 +52,12 @@ public class RecordingSettingsViewModelTests
         changes.ShouldBe(new[] { nameof(vm.MicDeviceId) });
         writer.WriteCount.ShouldBe(0);
         writer.FlushCount.ShouldBe(0);
+        vm.AdoptMicrophone(null!);
+        vm.MicDeviceId.ShouldBe("");
+        vm.MicDeviceId = "another";
+        vm.MicDeviceId = null!;
+        vm.MicDeviceId.ShouldBe("");
+        writer.Current.MicDeviceId.ShouldBe("");
     }
 
     [Fact]

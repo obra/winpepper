@@ -23,7 +23,7 @@ namespace Winpepper.Audio;
 /// window flips 4/91 real dictations at 1000 ms; the preroll-aware window
 /// flips 0/91.
 ///
-/// Sizing evidence (exact plan semantics over the archive): with the current
+/// Historical sizing evidence (before adding delayed input support): with the
 /// 150 ms asset the warm window is 1500 ms; 0/91 real gate-passing
 /// dictations flip pass->drop, 0/6 true-silent drops flip drop->pass, the
 /// confirmed beep-only escape correctly flips to drop, and the tightest
@@ -48,15 +48,11 @@ public static class StartCueGateMask
     public const int WarmPrerollMs = 1000;
 
     /// <summary>
-    /// Dispatch + render latency between PlayStart() returning and the cue
-    /// being audible (SoundPlayer.Play is async fire-and-forget). Measured
-    /// over the frozen archive (98 recordings, two independent detectors):
-    /// min 92 / p50 115 / p90 131 / max 144 ms; cpu-pegged starts (N=3) at
-    /// 130-144 ms. 200 ms leaves 56 ms of headroom over the observed max
-    /// (an earlier single ~20 ms observation was falsified — 0/98 within
-    /// 50 ms).
+    /// Account for playback and microphone buffering. Webcam pickup arrived
+    /// around 350 ms after the hotkey, later than the original 200 ms margin.
+    /// Only the eligible window grows. The deduction still uses the cue length.
     /// </summary>
-    public const int CueStartLatencyMarginMs = 200;
+    public const int CueStartLatencyMarginMs = CaptureTail.MaxDelayMs;
 
     /// <summary>
     /// Room decay/reverb + capture smearing after the cue's emission ends:

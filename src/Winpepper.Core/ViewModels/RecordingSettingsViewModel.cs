@@ -84,6 +84,7 @@ public sealed class RecordingSettingsViewModel : INotifyPropertyChanged
         get => _micDeviceId;
         set
         {
+            value ??= "";
             if (string.Equals(_micDeviceId, value, StringComparison.OrdinalIgnoreCase)) return;
             _micDeviceId = value;
             CommitDurable(s => s with { MicDeviceId = value });
@@ -94,6 +95,7 @@ public sealed class RecordingSettingsViewModel : INotifyPropertyChanged
     // Onboarding already persisted this choice through the shared writer.
     public void AdoptMicrophone(string id)
     {
+        id ??= "";
         if (string.Equals(_micDeviceId, id, StringComparison.OrdinalIgnoreCase)) return;
         _micDeviceId = id;
         Raise(nameof(MicDeviceId));

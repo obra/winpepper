@@ -59,7 +59,7 @@ public sealed class PipelineHost : IDisposable
     /// Pre-roll milliseconds the recorder ACTUALLY seeded into the current
     /// session (StartSession's return): 0 when prewarm is off, less than the
     /// PrerollRequest.ComputeRequestMs request (WarmPrerollMs + clamped
-    /// hotkey lag, bounded by the previous stop hotkey) when the ring was
+    /// hotkey lag, bounded by the previous capture end) when the ring was
     /// drained/cleared. Sizes the per-dictation silence-gate cue mask
     /// (StartCueGateMask.ComputeMaskMs).
     /// Sessions are serialized by the engine state machine, so one field
@@ -1194,13 +1194,14 @@ public sealed class PipelineHost : IDisposable
                 _recordStopwatch = null;
                 break;
             case HotkeyEventKind.Cancel:
+                if (_engine.State != SessionState.Recording) return;
                 _lastStopHotkeyUtc = evt.Timestamp;
                 _engine.Apply(SessionEvent.CancelRequested);
                 _ctxCoordinator?.CancelAndClear();
                 _ctxSequencer?.Clear();
                 _log.LogInformation("Session cancelled {SessionId}", _currentSessionId);
                 _ = _warmRecorder?.StopSession();
-                _lastCaptureEndUtc = DateTimeOffset.UtcNow;
+                _lastCaptureEndUtc = null; // Ring cleared. Cancel plays no stop cue.
                 RefreshMicrophone();
                 if (_streamingSession is not null)
                 {

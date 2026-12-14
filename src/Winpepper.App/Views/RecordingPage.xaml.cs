@@ -49,11 +49,10 @@ public sealed partial class RecordingPage : Page
 
         var devices = DeviceEnumerator.List()
             .Prepend(new CaptureDevice("", "Windows default", false)).ToList();
-        if (!devices.Any(d => string.Equals(d.Id, vm.MicDeviceId, StringComparison.OrdinalIgnoreCase)))
-            devices.Add(new CaptureDevice(vm.MicDeviceId, "Selected microphone unavailable", false));
+        MicCombo.PlaceholderText = "Selected microphone unavailable";
         MicCombo.ItemsSource = devices;
         MicCombo.DisplayMemberPath = nameof(CaptureDevice.FriendlyName);
-        MicCombo.SelectedItem = devices.First(d => string.Equals(d.Id, vm.MicDeviceId, StringComparison.OrdinalIgnoreCase));
+        MicCombo.SelectedItem = devices.FirstOrDefault(d => string.Equals(d.Id, vm.MicDeviceId, StringComparison.OrdinalIgnoreCase));
         MicCombo.SelectionChanged += (_, _) =>
         {
             if (MicCombo.SelectedItem is CaptureDevice d) vm.MicDeviceId = d.Id;

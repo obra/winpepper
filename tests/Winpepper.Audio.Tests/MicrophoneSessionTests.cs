@@ -113,4 +113,95 @@ public class MicrophoneSessionTests
         recorder.StartSession(1000);
         recorder.StopSession().ShouldBe(new float[] { 3 });
     }
+
+    private sealed class Clock : TimeProvider
+    {
+        public long Milliseconds;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Milliseconds;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(Milliseconds);
+    }
+
+    [Fact]
+    public async Task DelayAndTeardownAreMeasuredSeparately()
+    {
+        var clock = new Clock { Milliseconds = 130 };
+        var source = new FakeCaptureSource { OnDispose = () => clock.Milliseconds += 17 };
+        using var recorder = new WarmWasapiRecorder(false, () => "mic", _ => source);
+        recorder.StartSession(0);
+        var result = await recorder.FinishSessionAsync(DateTimeOffset.UnixEpoch, CancellationToken.None,
+            (duration, _) =>
+            {
+                duration.ShouldBe(TimeSpan.FromMilliseconds(320));
+                clock.Milliseconds += 325;
+                return Task.CompletedTask;
+            }, clock);
+        result.TailMs.ShouldBe(325);
+        result.MicStopMs.ShouldBe(17);
+    }
+
+    [Fact]
+    public void DefaultDriftRebuildsOnlyWhenFollowingWindows()
+    {
+        string selected = "";
+        string current = "a";
+        var sources = new List<FakeCaptureSource>();
+        using var recorder = new WarmWasapiRecorder(true, () => selected, id =>
+        {
+            var source = new FakeCaptureSource(id ?? current);
+            sources.Add(source);
+            return source;
+        }, defaultDevice: () => current);
+        sources.Single().RaiseFrame([1]);
+        current = "b";
+        recorder.StartSession(1000);
+        recorder.StopSession().ShouldBeEmpty();
+        selected = "b";
+        recorder.RefreshMicrophone();
+        current = "c";
+        recorder.StartSession(1000);
+        sources.Select(s => s.DeviceId).ShouldBe(new[] { "a", "b", "b" });
+        recorder.StopSession();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EndpointAndSelectionChangesRecoverOnceOnFirstFrame(bool switchFirst)
+    {
+        Action notify = null!;
+        string selected = "missing";
+        var sources = new List<FakeCaptureSource>();
+        using var recorder = new WarmWasapiRecorder(true, () => selected, id =>
+        {
+            var source = new FakeCaptureSource(id!) { ThrowOnStart = id == "missing" };
+            sources.Add(source);
+            return source;
+        }, watch: handler => { notify = handler; return new CancellationTokenSource(); });
+        var recovered = 0;
+        recorder.CaptureRecovered += () => recovered++;
+        selected = "working";
+        if (switchFirst) recorder.RefreshMicrophone();
+        notify();
+        recorder.RefreshMicrophone();
+        sources.Select(s => s.DeviceId).ShouldBe(new[] { "missing", "working" });
+        recovered.ShouldBe(0);
+        sources[1].RaiseFrame([1]);
+        recovered.ShouldBe(1);
+        notify();
+        sources[1].RaiseFrame([2]);
+        recovered.ShouldBe(1);
+        sources.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public void IdleStopDoesNotEraseFreshPreroll()
+    {
+        var source = new FakeCaptureSource();
+        using var recorder = new WarmWasapiRecorder(true, () => "mic", _ => source);
+        source.RaiseFrame([1]);
+        recorder.StopSession().ShouldBeEmpty();
+        recorder.StartSession(1000);
+        recorder.StopSession().ShouldBe(new float[] { 1 });
+    }
 }

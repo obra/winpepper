@@ -155,7 +155,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     {
         lock (_sessionGate)
         {
-            if (_prewarm && _disposed == 0 && !ApplySelectionLocked()) _coordinator.EnsureStarted();
+            if (_prewarm && Volatile.Read(ref _disposed) == 0 && !ApplySelectionLocked()) _coordinator.EnsureStarted();
         }
     }
 
@@ -167,7 +167,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     {
         lock (_sessionGate)
         {
-            if (_disposed == 0 && !_buffer.IsSessionActive) ApplySelectionLocked();
+            if (Volatile.Read(ref _disposed) == 0 && !_buffer.IsSessionActive) ApplySelectionLocked();
         }
     }
 
@@ -245,20 +245,19 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     /// CONCURRENTLY, which is why every decision is behind the policy's lock.
     /// Only acts when capture is known to be failing: a healthy warm stream
     /// keeps running, and the existing session-start drift check still follows
-    /// the default device. AttemptRebuild applies two further guards (live
+    /// the default device. AttemptRebuildLocked applies two further guards (live
     /// dictation, prewarm off) that defer the rebuild rather than destroy audio
     /// or open the mic at idle.
     /// </summary>
     private void OnCaptureEndpointChanged()
     {
-        if (!_recovery.IsFailing) return;
-        if (!_recovery.ShouldRebuild())
+        lock (_sessionGate)
         {
-            // Endpoint events burst on resume: leading edge only.
-            _log?.LogDebug("Endpoint event suppressed by the rebuild debounce");
-            return;
+            if (Volatile.Read(ref _disposed) != 0 || !_recovery.IsFailing) return;
+            // A new stream awaiting its first frame already owns recovery.
+            if (_coordinator.IsRunning || !_recovery.ShouldRebuild()) return;
+            AttemptRebuildLocked("device change");
         }
-        AttemptRebuild("device change");
     }
 
     /// <summary>
@@ -270,14 +269,6 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     /// default-device change is documented as exactly three back-to-back
     /// calls) would stall forever - the incident's exact symptom.
     /// </summary>
-    private void AttemptRebuild(string trigger)
-    {
-        lock (_sessionGate)
-        {
-            if (_disposed == 0 && _recovery.IsFailing) AttemptRebuildLocked(trigger);
-        }
-    }
-
     private void AttemptRebuildLocked(string trigger)
     {
         // Two states in which a rebuild would do more harm than the fault it is
@@ -312,6 +303,8 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
             return;
         }
 
+        // A queued settings change can precede its background refresh.
+        if (ApplySelectionLocked() || _coordinator.IsRunning) return;
         _coordinator.Rebuild();
         if (_coordinator.IsRunning)
         {
@@ -338,7 +331,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
                     // _disposed gate strands it across teardown.
                     lock (_sessionGate)
                     {
-                        if (_disposed == 0 && _recovery.TryClaimRetry(ticket))
+                        if (Volatile.Read(ref _disposed) == 0 && _recovery.TryClaimRetry(ticket))
                             AttemptRebuildLocked("scheduled retry");
                     }
                 },
@@ -375,6 +368,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     {
         lock (_sessionGate)
         {
+            if (!_buffer.IsSessionActive) return Array.Empty<float>();
             var samples = _buffer.StopSession();
             _buffer.Clear(); // Never replay the delayed tail on a rapid retrigger.
             if (!_prewarm) _coordinator.StopCapture();

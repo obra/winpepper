@@ -10,14 +10,8 @@ public class StartCueGateMaskTests
     public void ComputeMaskMs_WarmFullPreroll_AddsPrerollAndBothMargins()
     {
         // With the shipped 150 ms cue and a fully-seeded warm pre-roll:
-        // 1000 + 200 + 150 + 150 = 1500 ms. Validated 2026-08-04 by padded-
-        // archive replication (both frozen corpora, +500 ms silence prefixed,
-        // mask 1000->1500): 0 real pass->drop, 0 silent drop->pass — see
-        // docs/plans/2026-07-29-cleanup-asr-contention-evidence.md (2026-08-04
-        // section). The 1000/150 here are TEST inputs, not production
-        // constants — production feeds the recorder's actually-seeded pre-roll
-        // and the runtime-measured WAV.
-        StartCueGateMask.ComputeMaskMs(1000, 150, soundsEnabled: true).ShouldBe(1500);
+        // 1000 ms of history plus 450 ms of delay, 150 ms cue and 150 ms decay.
+        StartCueGateMask.ComputeMaskMs(1000, 150, soundsEnabled: true).ShouldBe(1750);
         StartCueGateMask.ComputeMaskMs(1000, 150, soundsEnabled: true).ShouldBe(
             StartCueGateMask.WarmPrerollMs
             + StartCueGateMask.CueStartLatencyMarginMs
@@ -29,20 +23,17 @@ public class StartCueGateMaskTests
     public void ComputeMaskMs_ColdZeroPreroll_ShrinksToMarginsPlusCue()
     {
         // Prewarm off (or fully drained ring): buffer t=0 IS the hotkey, so
-        // only latency + cue + decay need masking: 0 + 200 + 150 + 150 = 500.
-        // Cold-mode simulation over the archive: this preroll-aware mask
-        // flips 0/91 real dictations where a fixed worst-case 1000 ms mask
-        // flips 4/91 — the reason the pre-roll is plumbed per-session.
-        StartCueGateMask.ComputeMaskMs(0, 150, soundsEnabled: true).ShouldBe(500);
+        // only latency + cue + decay need masking.
+        StartCueGateMask.ComputeMaskMs(0, 150, soundsEnabled: true).ShouldBe(750);
     }
 
     [Fact]
     public void ComputeMaskMs_PartialPreroll_ShrinksWithTheActualSeed()
     {
         // Partially drained ring: only 300 ms actually seeded ->
-        // 300 + 200 + 150 + 150 = 800. The window follows the recorder's
+        // 300 + 450 + 150 + 150 = 1050. The window follows the recorder's
         // honest report, never the request.
-        StartCueGateMask.ComputeMaskMs(300, 150, soundsEnabled: true).ShouldBe(800);
+        StartCueGateMask.ComputeMaskMs(300, 150, soundsEnabled: true).ShouldBe(1050);
     }
 
     [Fact]

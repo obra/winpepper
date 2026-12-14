@@ -13,6 +13,7 @@ public class DictationTimingSummaryTests
         Kind = "hold",
         Outcome = "completed",
         RecordMs = 3512,
+        MicTailMs = 450,
         MicStopMs = 42,
         TrimMs = 8,
         TrimRemovedMs = 1200,
@@ -70,7 +71,7 @@ public class DictationTimingSummaryTests
 
         line.ShouldBe(
             "session=11111111-2222-3333-4444-555555555555 kind=hold outcome=completed"
-            + " rec=3512ms preroll=1000ms arm_latency=17ms retrigger_gap=812ms head_speech_at=120ms head_clipped=false mic_stop=42ms trim=8ms trim_removed=1200ms"
+            + " rec=3512ms preroll=1000ms arm_latency=17ms retrigger_gap=812ms head_speech_at=120ms head_clipped=false mic_tail=450ms mic_stop=42ms trim=8ms trim_removed=1200ms"
             + " asr=812ms asr_mode=streaming asr_model=nemotron-streaming-en"
             + " asr_wait=95ms asr_native=210ms backlog=2 backlog_ms=100ms"
             + " native_calls=74 native_total=1900ms native_max=620ms native_over250=2 over250_at=[1180,3420]"
@@ -99,6 +100,7 @@ public class DictationTimingSummaryTests
         var line = s.FormatLine();
 
         line.ShouldContain("kind=toggle");
+        line.ShouldNotContain("mic_tail=");
         line.ShouldContain("outcome=silent");
         line.ShouldContain("asr=skip");
         line.ShouldContain("corrections=skip");

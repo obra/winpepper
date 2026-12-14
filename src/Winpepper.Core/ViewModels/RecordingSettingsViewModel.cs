@@ -18,7 +18,7 @@ public sealed class RecordingSettingsViewModel : INotifyPropertyChanged
     private readonly IHotkeyValidator _validator;
     private string _holdHotkey;
     private string _toggleHotkey;
-    private string _micDeviceId;
+    private volatile string _micDeviceId;
     private bool _playSounds;
     private bool _speakerFilterEnabled;
     private bool _postPasteLearningEnabled;
@@ -89,6 +89,14 @@ public sealed class RecordingSettingsViewModel : INotifyPropertyChanged
             CommitDurable(s => s with { MicDeviceId = value });
             Raise(nameof(MicDeviceId));
         }
+    }
+
+    // Onboarding already persisted this choice through the shared writer.
+    public void AdoptMicrophone(string id)
+    {
+        if (_micDeviceId == id) return;
+        _micDeviceId = id;
+        Raise(nameof(MicDeviceId));
     }
 
     public bool PlaySounds

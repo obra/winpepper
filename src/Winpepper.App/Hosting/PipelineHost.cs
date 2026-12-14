@@ -39,7 +39,14 @@ public sealed class PipelineHost : IDisposable
     private readonly SessionEngine _engine;
     private readonly SessionViewModel _vm;
     private readonly ISoundEffectPlayer _sounds;
-    private IWarmAudioRecorder? _warmRecorder;
+    private volatile WarmWasapiRecorder? _warmRecorder;
+    private readonly Func<string> _selectedMicrophone;
+    private DateTimeOffset? _lastCaptureEndUtc;
+
+    public void RefreshMicrophone()
+    {
+        if (_warmRecorder is { } recorder) _ = Task.Run(recorder.RefreshMicrophone);
+    }
     /// <summary>
     /// Pre-roll milliseconds the recorder ACTUALLY seeded into the current
     /// session (StartSession's return): 0 when prewarm is off, less than the
@@ -78,9 +85,7 @@ public sealed class PipelineHost : IDisposable
     private bool? _lastHeadClipped;
     /// <summary>Hook timestamp of the most recent stop-initiating hotkey
     /// (HoldUp / toggle-stop / Cancel); null until the first stop this
-    /// process. Bounds the pre-roll request (PrerollRequest.ComputeRequestMs
-    /// — the seed must never reach back past the previous stop + stop-cue
-    /// guard) and is the source for retrigger_gap= (Task 7) — hook
+    /// process. This is the source for retrigger_gap= (Task 7) — hook
     /// timestamps at both ends, so the gap measures USER behavior, not
     /// pipeline latency.</summary>
     private DateTimeOffset? _lastStopHotkeyUtc;
@@ -164,6 +169,7 @@ public sealed class PipelineHost : IDisposable
         Winpepper.Cleanup.CleanupBackendHolder cleanupHolder,
         Winpepper.Platform.Injection.ClipboardFallback clipboardFallback,
         Winpepper.Core.Notifications.IToastService toasts,
+        Func<string> selectedMicrophone,
         Func<AppSettings> settingsProvider,
         Func<Winpepper.Asr.Transcription.ITranscriber?, string?, AppSettings, Action<string>, Winpepper.Asr.Transcription.IStreamingTranscriber> transcriberFactory,
         Winpepper.Corrections.CorrectionStore? corrections = null,             // PLAN2-TYPE
@@ -194,6 +200,7 @@ public sealed class PipelineHost : IDisposable
         // assigning first here also keeps the field's flow state non-null
         // at the capture site (avoids CS8602, promoted to an error by this
         // repo's WarningsAsErrors=nullable).
+        _selectedMicrophone = selectedMicrophone;
         _settingsProvider = settingsProvider;
         // Ladder order is re-read per injection run (the lambda defers to
         // the settings provider), so a settings.json reorder/removal takes
@@ -380,7 +387,7 @@ public sealed class PipelineHost : IDisposable
             {
                 var recorder = new Winpepper.Audio.WarmWasapiRecorder(
                     prewarm: _prewarmMicEnabled,
-                    deviceId: null,
+                    selectedDevice: _selectedMicrophone,
                     log: _log);
                 _frameHandler = frame => _vm.ReportAudioFrame(frame);
                 _captureFaultHandler = ex =>
@@ -447,6 +454,7 @@ public sealed class PipelineHost : IDisposable
                     continue;
                 }
                 try { await HandleHotkey(evt, ct); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "pipeline error");
@@ -654,14 +662,12 @@ public sealed class PipelineHost : IDisposable
                 // seedLagMs so compensation covers the whole keydown→seed
                 // delay 1:1.
                 var seedLagMs = (int)(DateTimeOffset.UtcNow - evt.Timestamp).TotalMilliseconds;
-                // Bound the reach-back at the previous stop hotkey: the ring
-                // is continuous across sessions, so an unbounded request
-                // would hand this session the previous dictation's tail
-                // (already transcribed) and its stop-beep pickup (A1/A6,
+                // The stop cue now plays after delayed audio drains. Bound
+                // pre-roll from actual capture end to exclude its pickup (A1/A6,
                 // 2026-08-04). Negative msSinceStop (clock skew) is fine:
                 // Math.Max(0, …) in the helper clamps the clean span to 0,
                 // which is the conservative direction.
-                int? msSinceStop = _lastStopHotkeyUtc is DateTimeOffset prevStop
+                int? msSinceStop = _lastCaptureEndUtc is DateTimeOffset prevStop
                     ? (int)(DateTimeOffset.UtcNow - prevStop).TotalMilliseconds
                     : null;
                 _lastSessionPrerollMs = _warmRecorder!.StartSession(
@@ -732,11 +738,12 @@ public sealed class PipelineHost : IDisposable
                 var ctxPrefetch = _ctxSequencer?.RecordingStopped();
 
                 var micStopSw = System.Diagnostics.Stopwatch.StartNew();
-                var samples = _warmRecorder!.StopSession();
+                var samples = await _warmRecorder!.FinishSessionAsync(evt.Timestamp, ct);
                 micStopSw.Stop();
                 timing.MicStopMs = (int)micStopSw.ElapsedMilliseconds;
                 WarnIfSessionSilent(samples, _currentSessionId);
                 _sounds.PlayStop();
+                _lastCaptureEndUtc = DateTimeOffset.UtcNow;
 
                 var trimSw = System.Diagnostics.Stopwatch.StartNew();
                 var trimmed = TrimForTranscription(samples, _currentSessionId, out var trimRemovedMs);
@@ -1184,6 +1191,7 @@ public sealed class PipelineHost : IDisposable
                 _ctxSequencer?.Clear();
                 _log.LogInformation("Session cancelled {SessionId}", _currentSessionId);
                 _ = _warmRecorder?.StopSession();
+                _lastCaptureEndUtc = DateTimeOffset.UtcNow;
                 if (_streamingSession is not null)
                 {
                     var cancelledStreaming = _streamingSession;
@@ -1272,14 +1280,12 @@ public sealed class PipelineHost : IDisposable
                     // seedLagMs2 so compensation covers the whole keydown→seed
                     // delay 1:1.
                     var seedLagMs2 = (int)(DateTimeOffset.UtcNow - evt.Timestamp).TotalMilliseconds;
-                    // Bound the reach-back at the previous stop hotkey: the ring
-                    // is continuous across sessions, so an unbounded request
-                    // would hand this session the previous dictation's tail
-                    // (already transcribed) and its stop-beep pickup (A1/A6,
+                    // The stop cue now plays after delayed audio drains. Bound
+                    // pre-roll from actual capture end to exclude its pickup (A1/A6,
                     // 2026-08-04). Negative msSinceStop2 (clock skew) is fine:
                     // Math.Max(0, …) in the helper clamps the clean span to 0,
                     // which is the conservative direction.
-                    int? msSinceStop2 = _lastStopHotkeyUtc is DateTimeOffset prevStop2
+                    int? msSinceStop2 = _lastCaptureEndUtc is DateTimeOffset prevStop2
                         ? (int)(DateTimeOffset.UtcNow - prevStop2).TotalMilliseconds
                         : null;
                     _lastSessionPrerollMs = _warmRecorder!.StartSession(
@@ -1350,11 +1356,12 @@ public sealed class PipelineHost : IDisposable
                     var ctxPrefetch2 = _ctxSequencer?.RecordingStopped();
 
                     var micStopSw2 = System.Diagnostics.Stopwatch.StartNew();
-                    var samples2 = _warmRecorder!.StopSession();
+                    var samples2 = await _warmRecorder!.FinishSessionAsync(evt.Timestamp, ct);
                     micStopSw2.Stop();
                     timing2.MicStopMs = (int)micStopSw2.ElapsedMilliseconds;
                     WarnIfSessionSilent(samples2, _currentSessionId);
                     _sounds.PlayStop();
+                    _lastCaptureEndUtc = DateTimeOffset.UtcNow;
 
                     var trimSw2 = System.Diagnostics.Stopwatch.StartNew();
                     var trimmed2 = TrimForTranscription(samples2, _currentSessionId, out var trimRemovedMs2);

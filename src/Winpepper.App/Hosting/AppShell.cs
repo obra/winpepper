@@ -417,6 +417,7 @@ public sealed class AppShell : IDisposable
                                              ?? settings.StreamingModelName),
                                          historyServices.Archiver, cleanupHolder,
                                          clipboardFallback, toasts,
+                                         () => recordingVm.MicDeviceId,
                                          () => store.Load(),
                                          (backup, backupName, s, onFallback) =>
                                          {
@@ -432,6 +433,12 @@ public sealed class AppShell : IDisposable
                                          postPasteLearningEnabled: settings.PostPasteLearningEnabled,
                                          prewarmMicEnabled: settings.PrewarmMicEnabled,
                                          activeCleanupPromptFormat: () => resolveCleanupTarget(cleanupSelection.Read()).PromptFormat);
+
+        recordingVm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(RecordingSettingsViewModel.MicDeviceId))
+                pipeline.RefreshMicrophone();
+        };
 
         // Shell publication and StartAsync are now driven by PublishedStartup
         // (App.OnLaunched): Create() stays synchronous and returns the fully

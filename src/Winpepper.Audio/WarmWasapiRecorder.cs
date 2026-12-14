@@ -39,7 +39,9 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     // Release micro-bench): mean ~2.3 µs, p99 ~7.7 µs vs the 50 ms budget — accepted.
 
     private readonly bool _prewarm;
-    private readonly string? _deviceId;
+    private readonly object _sessionGate = new();
+    private readonly Func<string?> _selectedDevice;
+    private volatile string? _deviceId;
     private readonly ILogger? _log;
     private readonly WarmCaptureBuffer _buffer = new(RingCapacitySamples);
     private readonly WarmCaptureCoordinator _coordinator;
@@ -54,13 +56,21 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     public event Action? CaptureRecovered;
 
     public WarmWasapiRecorder(bool prewarm, string? deviceId = null, ILogger? log = null)
+        : this(prewarm, () => deviceId, log) { }
+
+    public WarmWasapiRecorder(bool prewarm, Func<string?> selectedDevice, ILogger? log = null)
+        : this(prewarm, selectedDevice, id => new WasapiCaptureSource(id, log), log, watchEndpoints: true) { }
+
+    internal WarmWasapiRecorder(bool prewarm, Func<string?> selectedDevice,
+        Func<string?, ICaptureSource> createSource, ILogger? log = null, bool watchEndpoints = false)
     {
         _prewarm = prewarm;
-        _deviceId = deviceId;
+        _selectedDevice = selectedDevice;
+        _deviceId = SelectedId();
         _log = log;
         _coordinator = new WarmCaptureCoordinator(
             _buffer,
-            sourceFactory: () => new WasapiCaptureSource(_deviceId, _log));
+            sourceFactory: () => createSource(_deviceId));
         _coordinator.FramesAvailable += f => FramesAvailable?.Invoke(f);
         // FRAMES-DRIVEN CLEARING: the one signal that cannot lie.
         _coordinator.FrameObserved += OnFrameObserved;
@@ -111,7 +121,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
 
         try
         {
-            _endpointWatcher = new AudioEndpointWatcher(OnCaptureEndpointChanged, _log);
+            if (watchEndpoints) _endpointWatcher = new AudioEndpointWatcher(OnCaptureEndpointChanged, _log);
         }
         catch (Exception ex)
         {
@@ -128,7 +138,33 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         }
     }
 
+    private string? SelectedId() => _selectedDevice() is { Length: > 0 } id ? id : null;
+
+    // A selection change during dictation belongs to the next session. Read the
+    // latest value under the gate so queued refreshes cannot undo a newer pick.
+    public void RefreshMicrophone()
+    {
+        lock (_sessionGate)
+        {
+            if (_disposed != 0 || _buffer.IsSessionActive) return;
+            var id = SelectedId();
+            if (string.Equals(id, _deviceId, StringComparison.OrdinalIgnoreCase)) return;
+            _deviceId = id;
+            _log?.LogInformation("Microphone selection changed to {DeviceId}", id ?? "(default)");
+            if (_prewarm) _coordinator.Rebuild();
+        }
+    }
+
     public int StartSession(int includePrerollMs)
+    {
+        lock (_sessionGate)
+        {
+            RefreshMicrophone();
+            return StartSessionLocked(includePrerollMs);
+        }
+    }
+
+    private int StartSessionLocked(int includePrerollMs)
     {
         // Follow the default input device: if it drifted since the warm stream
         // was built, rebuild on the new endpoint (clears the ring too).
@@ -208,6 +244,14 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     /// calls) would stall forever - the incident's exact symptom.
     /// </summary>
     private void AttemptRebuild(string trigger)
+    {
+        lock (_sessionGate)
+        {
+            if (_disposed == 0 && _recovery.IsFailing) AttemptRebuildLocked(trigger);
+        }
+    }
+
+    private void AttemptRebuildLocked(string trigger)
     {
         // Two states in which a rebuild would do more harm than the fault it is
         // healing. Checked on EVERY attempt, not just the first: the scheduled
@@ -298,9 +342,32 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
 
     public float[] StopSession()
     {
-        var samples = _buffer.StopSession();
-        if (!_prewarm) _coordinator.StopCapture(); // cold mode tears down between sessions
-        return samples;
+        lock (_sessionGate)
+        {
+            var samples = _buffer.StopSession();
+            _buffer.Clear(); // Never replay the delayed tail on a rapid retrigger.
+            if (!_prewarm) _coordinator.StopCapture();
+            RefreshMicrophone();
+            return samples;
+        }
+    }
+
+    // The webcam delivered the start cue ~350 ms after playback. Allow an
+    // extra two 50 ms capture periods, counting time already spent queued.
+    public async Task<float[]> FinishSessionAsync(DateTimeOffset releasedAt, CancellationToken ct)
+    {
+        const int tailMs = 450;
+        var elapsed = Math.Clamp((DateTimeOffset.UtcNow - releasedAt).TotalMilliseconds, 0, tailMs);
+        try
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(tailMs - elapsed), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            StopSession();
+            throw;
+        }
+        return StopSession();
     }
 
     public void Dispose()

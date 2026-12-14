@@ -63,7 +63,7 @@ public sealed class OnboardingViewModel : INotifyPropertyChanged, IDisposable
     /// </summary>
     public void InitializeFrom(AppSettings settings, bool persistedMicPresent, bool modelsResolved)
     {
-        _micId = settings.MicDeviceId;
+        _micId = persistedMicPresent ? settings.MicDeviceId : "";
         _holdHotkey = settings.HoldHotkey;
         _toggleHotkey = settings.ToggleHotkey;
         _multilingualSelected = settings.StreamingModelName == _catalog.MultilingualName;

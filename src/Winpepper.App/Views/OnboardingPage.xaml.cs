@@ -51,7 +51,7 @@ public sealed partial class OnboardingPage : Page
         // Hydrate from persisted settings and start at the first unresolved
         // step (spec 3). persistedMicPresent: the saved device still exists in
         // the current enumeration. modelsResolved: no selected model missing.
-        var settings = shell.Settings;
+        var settings = shell.Settings with { MicDeviceId = shell.RecordingVm.MicDeviceId };
         var persistedMicPresent = !string.IsNullOrEmpty(settings.MicDeviceId)
                                    && devices.Any(d => d.Id == settings.MicDeviceId);
         var scope = new List<string> { settings.StreamingModelName };
@@ -140,7 +140,13 @@ public sealed partial class OnboardingPage : Page
             // exactly like ASR promote).
             _shell.StreamingModelSelection.Publish(_vm.SelectedSpeechModelName);
         }
-        try { await _vm.AdvanceAsync(_lifetimeCts?.Token ?? CancellationToken.None); }
+        var pickingMic = _vm.Step == OnboardingStep.PickMic;
+        try
+        {
+            await _vm.AdvanceAsync(_lifetimeCts?.Token ?? CancellationToken.None);
+            if (pickingMic && _vm.Step != OnboardingStep.PickMic)
+                _shell?.RecordingVm.AdoptMicrophone(_vm.SelectedMicDeviceId);
+        }
         finally { RefreshButtons(); }
         if (_vm.Step == OnboardingStep.Done)
         {

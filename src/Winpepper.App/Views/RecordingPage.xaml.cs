@@ -47,11 +47,13 @@ public sealed partial class RecordingPage : Page
             ToggleBox.SetChord(vm.ToggleHotkey, vm.ToggleHotkeyConflict);
         };
 
-        var devices = DeviceEnumerator.List();
+        var devices = DeviceEnumerator.List()
+            .Prepend(new CaptureDevice("", "Windows default", true)).ToList();
+        if (!devices.Any(d => string.Equals(d.Id, vm.MicDeviceId, StringComparison.OrdinalIgnoreCase)))
+            devices.Add(new CaptureDevice(vm.MicDeviceId, "Selected microphone unavailable", false));
         MicCombo.ItemsSource = devices;
         MicCombo.DisplayMemberPath = nameof(CaptureDevice.FriendlyName);
-        MicCombo.SelectedItem = devices.FirstOrDefault(d => d.Id == vm.MicDeviceId)
-                                 ?? devices.FirstOrDefault(d => d.IsDefault);
+        MicCombo.SelectedItem = devices.First(d => string.Equals(d.Id, vm.MicDeviceId, StringComparison.OrdinalIgnoreCase));
         MicCombo.SelectionChanged += (_, _) =>
         {
             if (MicCombo.SelectedItem is CaptureDevice d) vm.MicDeviceId = d.Id;

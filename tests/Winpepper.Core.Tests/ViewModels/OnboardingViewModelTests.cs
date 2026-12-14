@@ -180,6 +180,7 @@ public class OnboardingViewModelTests
         vm.InitializeFrom(new AppSettings { MicDeviceId = "{gone}" },
             persistedMicPresent: false, modelsResolved: true);
         vm.Step.ShouldBe(OnboardingStep.PickMic);
+        vm.CanAdvance.ShouldBeFalse();
     }
 
     [Fact]

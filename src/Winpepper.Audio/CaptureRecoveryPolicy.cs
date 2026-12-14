@@ -94,8 +94,8 @@ public sealed class CaptureRecoveryPolicy
         lock (_gate)
         {
             _retryTicket++;
-            _retryBudget = 0;
-            _lastRebuildUtc = null;
+            _retryBudget = MaxScheduledRetries;
+            _lastRebuildUtc = _clock(); // Debounce notifications while awaiting the first frame.
         }
     }
 

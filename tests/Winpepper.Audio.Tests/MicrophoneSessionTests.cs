@@ -204,4 +204,65 @@ public class MicrophoneSessionTests
         recorder.StartSession(1000);
         recorder.StopSession().ShouldBe(new float[] { 1 });
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SelectionRacingEndpointOrRetryKeepsRetryingUntilFramesArrive(bool endpoint)
+    {
+        string selected = "gone";
+        Action notify = null!;
+        var attempts = new List<FakeCaptureSource>();
+        var retries = new Queue<Action>();
+        var now = DateTime.UtcNow;
+        using var recorder = new WarmWasapiRecorder(true, () => selected, id =>
+        {
+            // Both old attempts fail. The new mic fails once, then starts without frames.
+            var source = new FakeCaptureSource(id!) { ThrowOnStart = attempts.All(x => x.DeviceId != id) || id == "gone" };
+            attempts.Add(source);
+            return source;
+        }, watch: handler => { notify = handler; return new CancellationTokenSource(); },
+            recovery: new CaptureRecoveryPolicy(clock: () => now),
+            schedule: (_, retry) => retries.Enqueue(retry));
+        if (!endpoint) notify();
+        selected = "new";
+        if (endpoint) notify(); else retries.Dequeue()();
+        attempts.Last().DeviceId.ShouldBe("new");
+        attempts.Last().Started.ShouldBeFalse();
+        retries.Dequeue()();
+        attempts.Last().Started.ShouldBeTrue();
+        var wedged = attempts.Last();
+        notify(); // same burst
+        attempts.Last().ShouldBeSameAs(wedged);
+        now = now.AddSeconds(1);
+        notify();
+        attempts.Last().ShouldNotBeSameAs(wedged);
+        var healthy = attempts.Last();
+        healthy.RaiseFrame([1]);
+        while (retries.TryDequeue(out var retry)) retry();
+        attempts.Last().ShouldBeSameAs(healthy);
+    }
+
+    [Fact]
+    public void FrameLessRecoveryIsBoundedAndCanRestartOnHotkey()
+    {
+        var retries = new Queue<Action>();
+        Action notify = null!;
+        int count = 0;
+        var now = DateTime.UtcNow;
+        using var recorder = new WarmWasapiRecorder(true, () => "mic",
+            id => new FakeCaptureSource(id!) { ThrowOnStart = ++count == 1 },
+            watch: handler => { notify = handler; return new CancellationTokenSource(); },
+            recovery: new CaptureRecoveryPolicy(clock: () => now),
+            schedule: (_, retry) => retries.Enqueue(retry));
+        notify();
+        for (int i = 0; i < CaptureRecoveryPolicy.MaxScheduledRetries; ++i)
+            retries.Dequeue()();
+        retries.ShouldBeEmpty();
+        count.ShouldBe(2 + CaptureRecoveryPolicy.MaxScheduledRetries);
+        now = now.AddSeconds(3);
+        recorder.StartSession(0);
+        count.ShouldBe(3 + CaptureRecoveryPolicy.MaxScheduledRetries);
+        recorder.StopSession();
+    }
 }

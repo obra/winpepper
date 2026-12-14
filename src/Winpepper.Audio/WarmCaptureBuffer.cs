@@ -78,7 +78,9 @@ public sealed class WarmCaptureBuffer
     {
         lock (_lock)
         {
+            if (!_active) return Array.Empty<float>();
             _active = false;
+            _ring.Clear(); // One boundary for the completed session and the next pre-roll.
             var result = _session.ToArray();
             _sessionWasSilent = AudioEnergy.IsSessionSilent(result);
             _session.Clear();

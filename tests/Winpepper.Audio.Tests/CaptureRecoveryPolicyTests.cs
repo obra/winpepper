@@ -26,7 +26,8 @@ public class CaptureRecoveryPolicyTests
         policy.DeviceChanged();
         policy.TryClaimRetry(ticket).ShouldBeFalse();
         policy.IsFailing.ShouldBeTrue();
-        policy.ShouldRebuild().ShouldBeTrue();
+        policy.ShouldRebuild().ShouldBeFalse(); // Let the new device produce its first frame.
+        policy.TryScheduleRetry(out _, out _).ShouldBeTrue();
     }
 
     [Fact]

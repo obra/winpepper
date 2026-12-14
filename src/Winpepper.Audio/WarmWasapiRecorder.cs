@@ -47,7 +47,8 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     private readonly ILogger? _log;
     private readonly WarmCaptureBuffer _buffer = new(RingCapacitySamples);
     private readonly WarmCaptureCoordinator _coordinator;
-    private readonly CaptureRecoveryPolicy _recovery = new();
+    private readonly CaptureRecoveryPolicy _recovery;
+    private readonly Action<TimeSpan, Action> _schedule;
     private readonly IDisposable? _endpointWatcher;
     private readonly Func<string?>? _defaultDevice;
     // Set FIRST in Dispose (Volatile.Write) so a scheduled retry that fires
@@ -78,10 +79,13 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
 
     internal WarmWasapiRecorder(bool prewarm, Func<string?> selectedDevice,
         Func<string?, ICaptureSource> createSource, ILogger? log = null, bool deferStart = false,
-        Func<Action, IDisposable>? watch = null, Func<string?>? defaultDevice = null)
+        Func<Action, IDisposable>? watch = null, Func<string?>? defaultDevice = null,
+        CaptureRecoveryPolicy? recovery = null, Action<TimeSpan, Action>? schedule = null)
     {
         ArgumentNullException.ThrowIfNull(selectedDevice);
         ArgumentNullException.ThrowIfNull(createSource);
+        _recovery = recovery ?? new CaptureRecoveryPolicy();
+        _schedule = schedule ?? Schedule;
         _defaultDevice = defaultDevice;
         _prewarm = prewarm;
         _selectedDevice = selectedDevice;
@@ -179,7 +183,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         _deviceId = id;
         _recovery.DeviceChanged();
         _log?.LogInformation("Microphone selection changed to {DeviceId}", id ?? "(default)");
-        if (_prewarm) _coordinator.Rebuild();
+        if (_prewarm) RebuildAndWatchLocked("selection");
         return _prewarm;
     }
 
@@ -204,7 +208,13 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         // frame - which a genuinely restarted stream delivers within ~50 ms
         // via OnFrameObserved. The session-start seam still DRIVES recovery;
         // it just no longer CLAIMS it.
-        if (!attempted) _coordinator.EnsureStarted(force: true);
+        if (!attempted)
+        {
+            if (_prewarm && _recovery.IsFailing && _recovery.ShouldRebuild())
+                RebuildAndWatchLocked("session start");
+            else
+                _coordinator.EnsureStarted(force: true);
+        }
         var prerollSamples = _prewarm ? Math.Max(0, includePrerollMs) * (SampleRate16k / 1000) : 0;
         var preroll = _buffer.StartSession(prerollSamples);
         // The seeded pre-roll never flows through Ingest during the session, so
@@ -254,8 +264,11 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         lock (_sessionGate)
         {
             if (Volatile.Read(ref _disposed) != 0 || !_recovery.IsFailing) return;
-            // A new stream awaiting its first frame already owns recovery.
-            if (_coordinator.IsRunning || !_recovery.ShouldRebuild()) return;
+            if (!_recovery.ShouldRebuild())
+            {
+                _log?.LogDebug("Endpoint event suppressed by the rebuild debounce");
+                return;
+            }
             AttemptRebuildLocked("device change");
         }
     }
@@ -304,47 +317,35 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         }
 
         // A queued settings change can precede its background refresh.
-        if (ApplySelectionLocked() || _coordinator.IsRunning) return;
+        if (!ApplySelectionLocked()) RebuildAndWatchLocked(trigger);
+    }
+
+    private static void Schedule(TimeSpan delay, Action action)
+        => _ = Task.Delay(delay).ContinueWith(_ => action(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    private void RebuildAndWatchLocked(string trigger)
+    {
         _coordinator.Rebuild();
-        if (_coordinator.IsRunning)
+        // NAudio can start successfully and never deliver frames. Keep the
+        // bounded retry alive until the first frame invalidates its ticket.
+        if (!_recovery.IsFailing) return;
+        if (!_recovery.TryScheduleRetry(out var delay, out var ticket))
         {
-            // Success is NOT claimed here: the pump starts asynchronously and
-            // can still fault ms from now (0x88890004 - the incident's own
-            // signature). The first non-empty frame clears via OnFrameObserved.
+            if (_recovery.IsFailing)
+                _log?.LogWarning("Microphone recovery ({Trigger}) retry budget spent", trigger);
             return;
         }
-
-        // The no-endpoint failure leg (0x80070490) IS synchronous, so failure
-        // detection here is sound. The exception already reached the ErrorBus
-        // via CaptureFaulted; both log lines below are content-free.
-        _recovery.NoteRebuildFailed();
-        if (_recovery.TryScheduleRetry(out var delay, out var ticket))
+        _log?.LogDebug("Awaiting microphone frames ({Trigger}); retry in {DelayMs} ms",
+            trigger, (int)delay.TotalMilliseconds);
+        _schedule(delay, () =>
         {
-            _log?.LogWarning(
-                "Microphone rebuild ({Trigger}) did not succeed; one-shot retry in {DelayMs} ms",
-                trigger, (int)delay.TotalMilliseconds);
-            _ = Task.Delay(delay).ContinueWith(
-                _ =>
-                {
-                    // TryClaimRetry makes the timer single-use and strands it
-                    // when a newer event or a recovery superseded it; the
-                    // _disposed gate strands it across teardown.
-                    lock (_sessionGate)
-                    {
-                        if (Volatile.Read(ref _disposed) == 0 && _recovery.TryClaimRetry(ticket))
-                            AttemptRebuildLocked("scheduled retry");
-                    }
-                },
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
-        else
-        {
-            _log?.LogWarning(
-                "Microphone rebuild ({Trigger}) did not succeed; retry budget spent, waiting for the next device event",
-                trigger);
-        }
+            lock (_sessionGate)
+            {
+                if (Volatile.Read(ref _disposed) == 0 && _recovery.TryClaimRetry(ticket))
+                    AttemptRebuildLocked("scheduled retry");
+            }
+        });
     }
 
     private bool RebuildIfDefaultChanged()
@@ -354,7 +355,8 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         {
             if (string.Equals(_defaultDevice(), _coordinator.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
                 return false;
-            _coordinator.Rebuild();
+            _recovery.DeviceChanged();
+            RebuildAndWatchLocked("default changed");
             return true;
         }
         catch (Exception ex)
@@ -370,7 +372,6 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         {
             if (!_buffer.IsSessionActive) return Array.Empty<float>();
             var samples = _buffer.StopSession();
-            _buffer.Clear(); // Never replay the delayed tail on a rapid retrigger.
             if (!_prewarm) _coordinator.StopCapture();
             return samples;
         }

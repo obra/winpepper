@@ -42,6 +42,16 @@ public sealed class PipelineHost : IDisposable
     private volatile IWarmAudioRecorder? _warmRecorder;
     private readonly Func<string> _selectedMicrophone;
     private DateTimeOffset? _lastCaptureEndUtc;
+    private bool _lastStopHadCue;
+    private DateTimeOffset _startCueUtc;
+    private int _playedStartCueMs;
+
+    private void PlayStartCue()
+    {
+        _playedStartCueMs = _sounds.Enabled ? _sounds.StartCueMs : 0;
+        _sounds.PlayStart();
+        _startCueUtc = DateTimeOffset.UtcNow;
+    }
 
     public void RefreshMicrophone()
     {
@@ -617,7 +627,7 @@ public sealed class PipelineHost : IDisposable
                     var gapMs = (int)(evt.Timestamp - prevStopAt).TotalMilliseconds;
                     if (gapMs is >= 0 and < 3000) _retriggerGapMs = gapMs;
                 }
-                _sounds.PlayStart();
+                PlayStartCue();
                 // Start the streaming dictation session BEFORE StartSession —
                 // StartSession raises the lag-compensated pre-roll request
                 // (PrerollRequest.ComputeRequestMs: WarmPrerollMs 1000 ms +
@@ -681,7 +691,7 @@ public sealed class PipelineHost : IDisposable
                     : null;
                 _lastSessionPrerollMs = _warmRecorder!.StartSession(
                     includePrerollMs: PrerollRequest.ComputeRequestMs(
-                        seedLagMs, msSinceStop, _sounds.Enabled));
+                        seedLagMs, msSinceStop, _lastStopHadCue));
                 _lastArmLatencyMs = seedLagMs; // Task 4's seed-adjacent lag, NOT the arm-top hotkeyLagMs
                 _lastHeadSpeechAtMs = null;
                 _lastHeadClipped = null;
@@ -750,6 +760,7 @@ public sealed class PipelineHost : IDisposable
                 timing.MicTailMs = tailMs;
                 timing.MicStopMs = micStopMs;
                 WarnIfSessionSilent(samples, _currentSessionId);
+                _lastStopHadCue = _sounds.Enabled;
                 _sounds.PlayStop();
                 _lastCaptureEndUtc = DateTimeOffset.UtcNow;
                 RefreshMicrophone();
@@ -1201,7 +1212,11 @@ public sealed class PipelineHost : IDisposable
                 _ctxSequencer?.Clear();
                 _log.LogInformation("Session cancelled {SessionId}", _currentSessionId);
                 _ = _warmRecorder?.StopSession();
-                _lastCaptureEndUtc = null; // Ring cleared. Cancel plays no stop cue.
+                var cancelledAt = DateTimeOffset.UtcNow;
+                var cleanFrom = PrerollRequest.AfterCancel(cancelledAt, _startCueUtc, _playedStartCueMs,
+                    _lastCaptureEndUtc?.AddMilliseconds(_lastStopHadCue ? PrerollRequest.StopCueGuardMs : 0));
+                _lastCaptureEndUtc = cleanFrom;
+                _lastStopHadCue = false;
                 RefreshMicrophone();
                 if (_streamingSession is not null)
                 {
@@ -1216,6 +1231,13 @@ public sealed class PipelineHost : IDisposable
                     _routeGuard.NoteDisposeOutcome(
                         cancelledStreaming.DrainTimedOut, cancelledStreaming.PumpCompletion);
                 }
+                // Keep a queued start from taking cancelled frames as LIVE audio.
+                // Capture is already off for cold mics. The warm ring remains
+                // bounded at cleanFrom even if disposing the stream took longer.
+                var remaining = cleanFrom - DateTimeOffset.UtcNow;
+                if (_prewarmMicEnabled && remaining > TimeSpan.Zero)
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(remaining.TotalMilliseconds,
+                        Math.Max(PrerollRequest.StopCueGuardMs, StartCueGateMask.ComputeMaskMs(0, _playedStartCueMs, true)))), ct);
                 break;
             case HotkeyEventKind.Toggle:
                 if (_engine.State == SessionState.Idle)
@@ -1243,7 +1265,7 @@ public sealed class PipelineHost : IDisposable
                         var gapMs2 = (int)(evt.Timestamp - prevStopAt2).TotalMilliseconds;
                         if (gapMs2 is >= 0 and < 3000) _retriggerGapMs = gapMs2;
                     }
-                    _sounds.PlayStart();
+                    PlayStartCue();
                     // (same comment as the HoldDown arm: create BEFORE StartSession
                     // so the synchronously-raised lag-compensated pre-roll request
                     // (PrerollRequest.ComputeRequestMs: WarmPrerollMs 1000 ms +
@@ -1301,7 +1323,7 @@ public sealed class PipelineHost : IDisposable
                         : null;
                     _lastSessionPrerollMs = _warmRecorder!.StartSession(
                         includePrerollMs: PrerollRequest.ComputeRequestMs(
-                            seedLagMs2, msSinceStop2, _sounds.Enabled));
+                            seedLagMs2, msSinceStop2, _lastStopHadCue));
                     _lastArmLatencyMs = seedLagMs2; // Task 4's seed-adjacent lag, NOT the arm-top hotkeyLagMs2
                     _lastHeadSpeechAtMs = null;
                     _lastHeadClipped = null;
@@ -1370,6 +1392,7 @@ public sealed class PipelineHost : IDisposable
                     timing2.MicTailMs = tailMs2;
                     timing2.MicStopMs = micStopMs2;
                     WarnIfSessionSilent(samples2, _currentSessionId);
+                    _lastStopHadCue = _sounds.Enabled;
                     _sounds.PlayStop();
                     _lastCaptureEndUtc = DateTimeOffset.UtcNow;
                     RefreshMicrophone();

@@ -825,7 +825,7 @@ public class SilenceTrimmerTests
     [Fact]
     public void DelayedStartCueAloneIsSilentAndDoesNotCountAsSpeech()
     {
-        var buf = Join(Dc(0.001, 1440), Dc(0.05, 140), Dc(0.001, 600));
+        var buf = Join(Dc(0.001, 1460), Dc(0.05, 140), Dc(0.001, 600));
         var r = SilenceTrimmer.Trim(buf, StartCueGateMask.ComputeMaskMs(1000, 150, true),
             StartCueGateMask.ComputeCueBudgetMs(150, true), 1000);
         r.IsSilent.ShouldBeTrue();

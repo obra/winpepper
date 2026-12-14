@@ -50,19 +50,30 @@ public static class PrerollRequest
     /// </summary>
     public const int StopCueGuardMs = CaptureTail.MaxDelayMs + 150 + StartCueGateMask.CueDecayMarginMs;
 
+    // Cancel stops capture immediately. Speech and the most recent cues can
+    // still arrive through the warm stream, even though its ring was cleared.
+    public static DateTimeOffset AfterCancel(DateTimeOffset cancelled, DateTimeOffset started,
+        int startCueMs, DateTimeOffset? previousGuard)
+    {
+        var clean = cancelled.AddMilliseconds(CaptureTail.MaxDelayMs);
+        var cueEnd = started.AddMilliseconds(StartCueGateMask.ComputeMaskMs(0, startCueMs, true));
+        if (cueEnd > clean) clean = cueEnd;
+        return previousGuard is { } prior && prior > clean ? prior : clean;
+    }
+
     /// <summary>
     /// The includePrerollMs to pass to IWarmAudioRecorder.StartSession.
     /// Negative lag (clock skew across the hook/handler timestamps)
     /// contributes 0 — never shrink the base request because of it.
-    /// msSinceStopHotkey null = no previous stop this process; otherwise the
+    /// msSinceCaptureEnd null = no previous stop this process; otherwise the
     /// request is bounded at the previous capture end (+ StopCueGuardMs when
-    /// sounds are on). A negative msSinceStopHotkey (clock skew) clamps the
+    /// sounds are on). A negative msSinceCaptureEnd (clock skew) clamps the
     /// clean span to 0 via Math.Max — the conservative direction.
     /// </summary>
-    public static int ComputeRequestMs(int observedLagMs, int? msSinceStopHotkey, bool soundsEnabled)
+    public static int ComputeRequestMs(int observedLagMs, int? msSinceCaptureEnd, bool soundsEnabled)
     {
         var request = StartCueGateMask.WarmPrerollMs + Math.Clamp(observedLagMs, 0, LagCompensationCapMs);
-        if (msSinceStopHotkey is int sinceStop)
+        if (msSinceCaptureEnd is int sinceStop)
             request = Math.Min(request, Math.Max(0, sinceStop - (soundsEnabled ? StopCueGuardMs : 0)));
         return request;
     }

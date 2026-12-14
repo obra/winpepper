@@ -17,6 +17,19 @@ public class CaptureRecoveryPolicyTests
         => new(debounce ?? CaptureRecoveryPolicy.DefaultDebounce, clock.Read);
 
     [Fact]
+    public void DeviceChangeStrandsOldRetryWithoutClaimingRecovery()
+    {
+        var policy = NewPolicy(new FakeClock());
+        policy.NoteFault();
+        policy.ShouldRebuild().ShouldBeTrue();
+        policy.TryScheduleRetry(out _, out var ticket).ShouldBeTrue();
+        policy.DeviceChanged();
+        policy.TryClaimRetry(ticket).ShouldBeFalse();
+        policy.IsFailing.ShouldBeTrue();
+        policy.ShouldRebuild().ShouldBeTrue();
+    }
+
+    [Fact]
     public void Starts_Healthy()
     {
         var policy = NewPolicy(new FakeClock());

@@ -50,16 +50,15 @@ public class PrerollRequestTests
     [Fact]
     public void ComputeRequestMs_RecentStop_BoundsTheReachBack()
     {
-        // A1/A6 fix (2026-08-04): the ring is continuous across sessions, so
-        // the request must never reach past the previous stop hotkey + the
-        // stop-cue guard. min(1000 + 617, 900 - 500) = min(1617, 400) = 400.
-        PrerollRequest.ComputeRequestMs(617, msSinceStopHotkey: 900, soundsEnabled: true).ShouldBe(400);
+        // Exclude the delayed cue even after the old 500 ms guard expires.
+        PrerollRequest.ComputeRequestMs(617, 700, true).ShouldBe(0);
+        PrerollRequest.ComputeRequestMs(617, msSinceStopHotkey: 900, soundsEnabled: true).ShouldBe(150);
     }
 
     [Fact]
     public void ComputeRequestMs_TightRetrigger_RequestsNothing()
     {
-        // Tight retrigger: min(1617, max(0, 300 - 500)) = 0 — everything
+        // Tight retrigger: min(1617, max(0, 300 - 750)) = 0 — everything
         // before prevStop + guard is the previous dictation or its beep.
         PrerollRequest.ComputeRequestMs(617, msSinceStopHotkey: 300, soundsEnabled: true).ShouldBe(0);
     }
@@ -83,7 +82,7 @@ public class PrerollRequestTests
     [Fact]
     public void ComputeRequestMs_StaleStop_HasNoEffect()
     {
-        // A stop 60 s ago: min(1030, 60000 - 500) = 1030 — the bound is
+        // A stop 60 s ago: min(1030, 60000 - 750) = 1030 — the bound is
         // inert for any non-retrigger start.
         PrerollRequest.ComputeRequestMs(30, msSinceStopHotkey: 60000, soundsEnabled: true).ShouldBe(1030);
     }
@@ -91,10 +90,10 @@ public class PrerollRequestTests
     [Fact]
     public void StopCueGuardMs_IsLatencyPlusCuePlusDecay()
     {
-        // 200 (CueStartLatencyMarginMs) + ~150 (stop cue — stop.wav is
+        // 450 (maximum input latency) + ~150 (stop cue — stop.wav is
         // byte-equivalent to start.wav, measured 2026-08-04) + 150
-        // (CueDecayMarginMs) = 500.
-        PrerollRequest.StopCueGuardMs.ShouldBe(500);
+        // (CueDecayMarginMs) = 750.
+        PrerollRequest.StopCueGuardMs.ShouldBe(750);
     }
 
     [Fact]

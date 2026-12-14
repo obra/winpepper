@@ -1,4 +1,3 @@
-#if WINDOWS
 using Shouldly;
 using Xunit;
 
@@ -25,14 +24,19 @@ public class MicrophoneSessionTests
         recorder.StartSession(1000);
         sources.Single().DeviceId.ShouldBe("first");
         sources[0].RaiseFrame([1]);
-        var finishing = recorder.FinishSessionAsync(DateTimeOffset.UtcNow, CancellationToken.None);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishing = recorder.FinishSessionAsync(DateTimeOffset.UtcNow, CancellationToken.None,
+            (_, _) => release.Task);
         selected = "second";
         recorder.RefreshMicrophone();
         sources.Count.ShouldBe(1);
-        await Task.Delay(300, TestContext.Current.CancellationToken);
+        finishing.IsCompleted.ShouldBeFalse();
         sources[0].RaiseFrame([2]);
-        (await finishing).ShouldBe(new float[] { 1, 2 });
+        release.SetResult();
+        (await finishing).Samples.ShouldBe(new float[] { 1, 2 });
         streamed.ShouldBe(new float[] { 1, 2 });
+        sources.Count.ShouldBe(1);
+        recorder.RefreshMicrophone();
         sources.Count.ShouldBe(warm ? 2 : 1);
         sources[0].RaiseFrame([3]);
         recorder.StartSession(1000);
@@ -54,8 +58,8 @@ public class MicrophoneSessionTests
         });
         sources.Single().RaiseFrame(new float[1600]);
         selected = "missing";
-        recorder.RefreshMicrophone();
         recorder.StartSession(1000).ShouldBe(0);
+        sources.Count.ShouldBe(2);
         sources.Skip(1).All(s => s.DeviceId == "missing").ShouldBeTrue();
         recorder.StopSession().ShouldBeEmpty();
         selected = "";
@@ -70,10 +74,30 @@ public class MicrophoneSessionTests
         using var recorder = new WarmWasapiRecorder(false, () => "explicit", _ => source);
         recorder.StartSession(0);
         using var shutdown = new CancellationTokenSource();
-        var stopping = recorder.FinishSessionAsync(DateTimeOffset.UtcNow, shutdown.Token);
+        var stopping = recorder.FinishSessionAsync(DateTimeOffset.UtcNow, shutdown.Token,
+            (_, token) => Task.Delay(Timeout.Infinite, token));
         shutdown.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopping);
         source.Disposed.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(-50, 450)]
+    [InlineData(0, 450)]
+    [InlineData(310, 140)]
+    [InlineData(500, 0)]
+    public void TailCountsOnlyTimeStillOwed(int elapsed, int remaining)
+        => CaptureTail.Remaining(TimeSpan.FromMilliseconds(elapsed)).TotalMilliseconds.ShouldBe(remaining);
+
+    [Fact]
+    public void StartupReportsUnavailablePinnedMicrophone()
+    {
+        using var recorder = new WarmWasapiRecorder(true, () => "missing",
+            id => new FakeCaptureSource(id!) { ThrowOnStart = true }, deferStart: true);
+        int faults = 0;
+        recorder.CaptureFaulted += _ => faults++;
+        recorder.StartPrewarm();
+        faults.ShouldBe(1);
     }
 
     [Fact]
@@ -84,10 +108,9 @@ public class MicrophoneSessionTests
         recorder.StartSession(1000);
         source.RaiseFrame([1, 2]);
         (await recorder.FinishSessionAsync(DateTimeOffset.UtcNow.AddSeconds(-1), CancellationToken.None))
-            .ShouldBe(new float[] { 1, 2 });
+            .Samples.ShouldBe(new float[] { 1, 2 });
         source.RaiseFrame([3]);
         recorder.StartSession(1000);
         recorder.StopSession().ShouldBe(new float[] { 3 });
     }
 }
-#endif

@@ -13,13 +13,9 @@ namespace Winpepper.Audio;
 /// The lag contribution is clamped to <see cref="LagCompensationCapMs"/> so
 /// the request never exceeds what the capture ring can serve, and the WHOLE
 /// request is bounded so the seed window never reaches back past the
-/// previous stop hotkey (plus <see cref="StopCueGuardMs"/> when sounds are
-/// on): the ring is NEVER cleared at session boundaries
-/// (WarmCaptureBuffer.cs:42-53/:62-75/:77-87), so an unbounded request hands
-/// the new session the previous dictation's tail words (already transcribed)
-/// and its stop-beep pickup — production retrigger gaps &lt;1000 ms in
-/// 38/1333 pairs (2.9%); falsified-and-fixed 2026-08-04, load-bearing
-/// validation. The recorder still reports the ACTUAL seeded pre-roll, so the
+/// previous capture end (plus <see cref="StopCueGuardMs"/> when sounds are
+/// on). StopSession clears the old tail, but the stop cue arrives later.
+/// The recorder still reports the ACTUAL seeded pre-roll, so the
 /// silence-gate mask (StartCueGateMask.ComputeMaskMs) keeps scaling with
 /// reality, not with this request.
 /// </summary>
@@ -46,20 +42,20 @@ public static class PrerollRequest
     public const int MaxRequestMs = StartCueGateMask.WarmPrerollMs + LagCompensationCapMs;
 
     /// <summary>
-    /// The window (ms) after a stop hotkey in which the PREVIOUS session's
+    /// The window (ms) after capture ends in which the PREVIOUS session's
     /// stop-cue mic pickup can still land in the capture ring:
-    /// CueStartLatencyMarginMs 200 + stop cue ~150 ms (stop.wav is
+    /// Maximum input delay 450 + stop cue ~150 ms (stop.wav is
     /// byte-equivalent to start.wav, measured 2026-08-04) +
     /// CueDecayMarginMs 150. Applied only when sounds are enabled.
     /// </summary>
-    public const int StopCueGuardMs = 500;
+    public const int StopCueGuardMs = CaptureTail.MaxDelayMs + 150 + StartCueGateMask.CueDecayMarginMs;
 
     /// <summary>
     /// The includePrerollMs to pass to IWarmAudioRecorder.StartSession.
     /// Negative lag (clock skew across the hook/handler timestamps)
     /// contributes 0 — never shrink the base request because of it.
     /// msSinceStopHotkey null = no previous stop this process; otherwise the
-    /// request is bounded at the previous stop hotkey (+ StopCueGuardMs when
+    /// request is bounded at the previous capture end (+ StopCueGuardMs when
     /// sounds are on). A negative msSinceStopHotkey (clock skew) clamps the
     /// clean span to 0 via Math.Max — the conservative direction.
     /// </summary>

@@ -87,6 +87,18 @@ public sealed class CaptureRecoveryPolicy
     /// <summary>Capture faulted or failed to start: arm recovery.</summary>
     public void NoteFault() { lock (_gate) _failing = true; }
 
+    // Changing the requested endpoint invalidates the old endpoint's timers.
+    // Only a live frame can clear the existing error condition.
+    public void DeviceChanged()
+    {
+        lock (_gate)
+        {
+            _retryTicket++;
+            _retryBudget = 0;
+            _lastRebuildUtc = null;
+        }
+    }
+
     /// <summary>
     /// True when this device event should drive a rebuild now. Records the
     /// attempt time (so a burst of notifications produces exactly one rebuild),

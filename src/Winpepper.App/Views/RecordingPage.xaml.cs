@@ -48,7 +48,7 @@ public sealed partial class RecordingPage : Page
         };
 
         var devices = DeviceEnumerator.List()
-            .Prepend(new CaptureDevice("", "Windows default", true)).ToList();
+            .Prepend(new CaptureDevice("", "Windows default", false)).ToList();
         if (!devices.Any(d => string.Equals(d.Id, vm.MicDeviceId, StringComparison.OrdinalIgnoreCase)))
             devices.Add(new CaptureDevice(vm.MicDeviceId, "Selected microphone unavailable", false));
         MicCombo.ItemsSource = devices;

@@ -53,7 +53,7 @@ public sealed partial class OnboardingPage : Page
         // the current enumeration. modelsResolved: no selected model missing.
         var settings = shell.Settings with { MicDeviceId = shell.RecordingVm.MicDeviceId };
         var persistedMicPresent = !string.IsNullOrEmpty(settings.MicDeviceId)
-                                   && devices.Any(d => d.Id == settings.MicDeviceId);
+                                   && devices.Any(d => string.Equals(d.Id, settings.MicDeviceId, StringComparison.OrdinalIgnoreCase));
         var scope = new List<string> { settings.StreamingModelName };
         if (settings.OnboardingBackupModelChosen) scope.Add(settings.AsrModelName);
         if (settings.OnboardingCleanupModelChosen) scope.Add(settings.CleanupModelName);
@@ -63,7 +63,7 @@ public sealed partial class OnboardingPage : Page
         _vm.InitializeFrom(settings, persistedMicPresent, modelsResolved);
 
         // Reflect the hydrated device selection in the combo.
-        MicCombo.SelectedItem = devices.FirstOrDefault(d => d.Id == settings.MicDeviceId);
+        MicCombo.SelectedItem = devices.FirstOrDefault(d => string.Equals(d.Id, settings.MicDeviceId, StringComparison.OrdinalIgnoreCase));
         MicCombo.SelectionChanged += (_, _) =>
         {
             if (MicCombo.SelectedItem is CaptureDevice d)

@@ -1,6 +1,7 @@
-#if WINDOWS
 using Microsoft.Extensions.Logging;
+#if WINDOWS
 using NAudio.CoreAudioApi;
+#endif
 
 namespace Winpepper.Audio;
 
@@ -11,10 +12,11 @@ namespace Winpepper.Audio;
 /// is started lazily on <see cref="StartSession"/> and stopped on
 /// <see cref="StopSession"/> (cold-start, no pre-roll).
 ///
-/// All lifecycle/concurrency/ring/fault logic lives in the pure-managed,
+/// The session gate serializes selection, capture boundaries and recovery.
+/// Source and ring lifetime are managed by the
 /// Linux-tested <see cref="WarmCaptureCoordinator"/> behind the
 /// <see cref="ICaptureSource"/> seam, and all recovery DECISIONS live in the
-/// pure <see cref="CaptureRecoveryPolicy"/>. This class is the thin Windows
+/// pure <see cref="CaptureRecoveryPolicy"/>. This class includes a Windows
 /// shell that supplies the NAudio <see cref="WasapiCaptureSource"/> factory,
 /// re-resolves the default input device on session start, and subscribes to
 /// endpoint notifications so a device that comes back after a sleep/resume
@@ -46,7 +48,8 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     private readonly WarmCaptureBuffer _buffer = new(RingCapacitySamples);
     private readonly WarmCaptureCoordinator _coordinator;
     private readonly CaptureRecoveryPolicy _recovery = new();
-    private readonly AudioEndpointWatcher? _endpointWatcher;
+    private readonly IDisposable? _endpointWatcher;
+    private readonly Func<string?>? _defaultDevice;
     // Set FIRST in Dispose (Volatile.Write) so a scheduled retry that fires
     // during teardown never touches a disposed coordinator.
     private int _disposed;
@@ -55,15 +58,31 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     public event Action<Exception>? CaptureFaulted;
     public event Action? CaptureRecovered;
 
+#if WINDOWS
     public WarmWasapiRecorder(bool prewarm, string? deviceId = null, ILogger? log = null)
-        : this(prewarm, () => deviceId, log) { }
+        : this(prewarm, () => deviceId, id => new WasapiCaptureSource(id, log), log,
+            watch: handler => new AudioEndpointWatcher(handler, log), defaultDevice: DefaultDeviceId) { }
 
-    public WarmWasapiRecorder(bool prewarm, Func<string?> selectedDevice, ILogger? log = null)
-        : this(prewarm, selectedDevice, id => new WasapiCaptureSource(id, log), log, watchEndpoints: true) { }
+    // Let the host attach fault/recovery handlers before opening the mic.
+    public static WarmWasapiRecorder CreateForSettings(bool prewarm, Func<string?> selectedDevice, ILogger? log)
+        => new(prewarm, selectedDevice, id => new WasapiCaptureSource(id, log), log,
+            deferStart: true, watch: handler => new AudioEndpointWatcher(handler, log), defaultDevice: DefaultDeviceId);
+
+    private static string DefaultDeviceId()
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+        return device.ID;
+    }
+#endif
 
     internal WarmWasapiRecorder(bool prewarm, Func<string?> selectedDevice,
-        Func<string?, ICaptureSource> createSource, ILogger? log = null, bool watchEndpoints = false)
+        Func<string?, ICaptureSource> createSource, ILogger? log = null, bool deferStart = false,
+        Func<Action, IDisposable>? watch = null, Func<string?>? defaultDevice = null)
     {
+        ArgumentNullException.ThrowIfNull(selectedDevice);
+        ArgumentNullException.ThrowIfNull(createSource);
+        _defaultDevice = defaultDevice;
         _prewarm = prewarm;
         _selectedDevice = selectedDevice;
         _deviceId = SelectedId();
@@ -121,7 +140,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
 
         try
         {
-            if (watchEndpoints) _endpointWatcher = new AudioEndpointWatcher(OnCaptureEndpointChanged, _log);
+            _endpointWatcher = watch?.Invoke(OnCaptureEndpointChanged);
         }
         catch (Exception ex)
         {
@@ -129,12 +148,14 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
             _log?.LogWarning(ex, "audio endpoint notifications unavailable; recovery falls back to session start");
         }
 
-        if (_prewarm)
+        if (!deferStart) StartPrewarm();
+    }
+
+    public void StartPrewarm()
+    {
+        lock (_sessionGate)
         {
-            _coordinator.EnsureStarted();
-            // A prewarm start that never came up (e.g. no default endpoint at
-            // boot) is a failing state the endpoint watcher should retry.
-            if (!_coordinator.IsRunning) _recovery.NoteFault();
+            if (_prewarm && _disposed == 0 && !ApplySelectionLocked()) _coordinator.EnsureStarted();
         }
     }
 
@@ -146,20 +167,26 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     {
         lock (_sessionGate)
         {
-            if (_disposed != 0 || _buffer.IsSessionActive) return;
-            var id = SelectedId();
-            if (string.Equals(id, _deviceId, StringComparison.OrdinalIgnoreCase)) return;
-            _deviceId = id;
-            _log?.LogInformation("Microphone selection changed to {DeviceId}", id ?? "(default)");
-            if (_prewarm) _coordinator.Rebuild();
+            if (_disposed == 0 && !_buffer.IsSessionActive) ApplySelectionLocked();
         }
+    }
+
+    // True if we already attempted a warm start, even when the device was missing.
+    private bool ApplySelectionLocked()
+    {
+        var id = SelectedId();
+        if (string.Equals(id, _deviceId, StringComparison.OrdinalIgnoreCase)) return false;
+        _deviceId = id;
+        _recovery.DeviceChanged();
+        _log?.LogInformation("Microphone selection changed to {DeviceId}", id ?? "(default)");
+        if (_prewarm) _coordinator.Rebuild();
+        return _prewarm;
     }
 
     public int StartSession(int includePrerollMs)
     {
         lock (_sessionGate)
         {
-            RefreshMicrophone();
             return StartSessionLocked(includePrerollMs);
         }
     }
@@ -168,7 +195,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
     {
         // Follow the default input device: if it drifted since the warm stream
         // was built, rebuild on the new endpoint (clears the ring too).
-        if (string.IsNullOrEmpty(_deviceId)) RebuildIfDefaultChanged();
+        var attempted = ApplySelectionLocked() || (_deviceId is null && RebuildIfDefaultChanged());
         // Cold mode, or a previously faulted warm stream: (re)start now. force
         // bypasses the fault backoff because the user explicitly asked to record.
         // NO recovery signal is raised here: IsRunning right after a start only
@@ -177,7 +204,7 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         // frame - which a genuinely restarted stream delivers within ~50 ms
         // via OnFrameObserved. The session-start seam still DRIVES recovery;
         // it just no longer CLAIMS it.
-        _coordinator.EnsureStarted(force: true);
+        if (!attempted) _coordinator.EnsureStarted(force: true);
         var prerollSamples = _prewarm ? Math.Max(0, includePrerollMs) * (SampleRate16k / 1000) : 0;
         var preroll = _buffer.StartSession(prerollSamples);
         // The seeded pre-roll never flows through Ingest during the session, so
@@ -309,8 +336,11 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
                     // TryClaimRetry makes the timer single-use and strands it
                     // when a newer event or a recovery superseded it; the
                     // _disposed gate strands it across teardown.
-                    if (Volatile.Read(ref _disposed) == 0 && _recovery.TryClaimRetry(ticket))
-                        AttemptRebuild("scheduled retry");
+                    lock (_sessionGate)
+                    {
+                        if (_disposed == 0 && _recovery.TryClaimRetry(ticket))
+                            AttemptRebuildLocked("scheduled retry");
+                    }
                 },
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
@@ -324,19 +354,20 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         }
     }
 
-    private void RebuildIfDefaultChanged()
+    private bool RebuildIfDefaultChanged()
     {
-        if (!_coordinator.IsRunning) return; // nothing live; EnsureStarted picks the current default
+        if (!_coordinator.IsRunning || _defaultDevice is null) return false;
         try
         {
-            using var enumerator = new MMDeviceEnumerator();
-            var current = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
-            if (current.ID != _coordinator.ActiveDeviceId)
-                _coordinator.Rebuild();
+            if (string.Equals(_defaultDevice(), _coordinator.ActiveDeviceId, StringComparison.OrdinalIgnoreCase))
+                return false;
+            _coordinator.Rebuild();
+            return true;
         }
         catch (Exception ex)
         {
             _log?.LogWarning(ex, "default-device recheck failed; keeping current warm stream");
+            return false;
         }
     }
 
@@ -347,27 +378,8 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
             var samples = _buffer.StopSession();
             _buffer.Clear(); // Never replay the delayed tail on a rapid retrigger.
             if (!_prewarm) _coordinator.StopCapture();
-            RefreshMicrophone();
             return samples;
         }
-    }
-
-    // The webcam delivered the start cue ~350 ms after playback. Allow an
-    // extra two 50 ms capture periods, counting time already spent queued.
-    public async Task<float[]> FinishSessionAsync(DateTimeOffset releasedAt, CancellationToken ct)
-    {
-        const int tailMs = 450;
-        var elapsed = Math.Clamp((DateTimeOffset.UtcNow - releasedAt).TotalMilliseconds, 0, tailMs);
-        try
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(tailMs - elapsed), ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            StopSession();
-            throw;
-        }
-        return StopSession();
     }
 
     public void Dispose()
@@ -377,4 +389,3 @@ public sealed class WarmWasapiRecorder : IWarmAudioRecorder
         _coordinator.Dispose();              // then tear capture down
     }
 }
-#endif

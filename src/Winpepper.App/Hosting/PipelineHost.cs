@@ -39,13 +39,21 @@ public sealed class PipelineHost : IDisposable
     private readonly SessionEngine _engine;
     private readonly SessionViewModel _vm;
     private readonly ISoundEffectPlayer _sounds;
-    private volatile WarmWasapiRecorder? _warmRecorder;
+    private volatile IWarmAudioRecorder? _warmRecorder;
     private readonly Func<string> _selectedMicrophone;
     private DateTimeOffset? _lastCaptureEndUtc;
 
     public void RefreshMicrophone()
     {
-        if (_warmRecorder is { } recorder) _ = Task.Run(recorder.RefreshMicrophone);
+        if (_warmRecorder is not { } recorder) return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (_runCts?.IsCancellationRequested != true) recorder.RefreshMicrophone();
+            }
+            catch (Exception ex) { _log.LogWarning(ex, "Microphone selection refresh failed"); }
+        });
     }
     /// <summary>
     /// Pre-roll milliseconds the recorder ACTUALLY seeded into the current
@@ -385,7 +393,7 @@ public sealed class PipelineHost : IDisposable
             // meter animates) only while a session is active, so subscribe once.
             if (_warmRecorder is null)
             {
-                var recorder = new Winpepper.Audio.WarmWasapiRecorder(
+                var recorder = WarmWasapiRecorder.CreateForSettings(
                     prewarm: _prewarmMicEnabled,
                     selectedDevice: _selectedMicrophone,
                     log: _log);
@@ -428,6 +436,7 @@ public sealed class PipelineHost : IDisposable
                     _vm.NotifyConditionRecovered(Winpepper.Core.Errors.ErrorStage.Audio);
                 recorder.CaptureRecovered += _captureRecoveredHandler;
                 _warmRecorder = recorder;
+                recorder.StartPrewarm();
             }
             // NOTE: the hook + event loop are started by EnsureHotkeyLoopStarted()
             // in TryStart() (upstream design: the loop may run pre-model for
@@ -737,13 +746,13 @@ public sealed class PipelineHost : IDisposable
                 // tbc0: the prefetch was launched at listen-start (start arm); consume it here.
                 var ctxPrefetch = _ctxSequencer?.RecordingStopped();
 
-                var micStopSw = System.Diagnostics.Stopwatch.StartNew();
-                var samples = await _warmRecorder!.FinishSessionAsync(evt.Timestamp, ct);
-                micStopSw.Stop();
-                timing.MicStopMs = (int)micStopSw.ElapsedMilliseconds;
+                var (samples, tailMs, micStopMs) = await _warmRecorder!.FinishSessionAsync(evt.Timestamp, ct);
+                timing.MicTailMs = tailMs;
+                timing.MicStopMs = micStopMs;
                 WarnIfSessionSilent(samples, _currentSessionId);
                 _sounds.PlayStop();
                 _lastCaptureEndUtc = DateTimeOffset.UtcNow;
+                RefreshMicrophone();
 
                 var trimSw = System.Diagnostics.Stopwatch.StartNew();
                 var trimmed = TrimForTranscription(samples, _currentSessionId, out var trimRemovedMs);
@@ -1192,6 +1201,7 @@ public sealed class PipelineHost : IDisposable
                 _log.LogInformation("Session cancelled {SessionId}", _currentSessionId);
                 _ = _warmRecorder?.StopSession();
                 _lastCaptureEndUtc = DateTimeOffset.UtcNow;
+                RefreshMicrophone();
                 if (_streamingSession is not null)
                 {
                     var cancelledStreaming = _streamingSession;
@@ -1355,13 +1365,13 @@ public sealed class PipelineHost : IDisposable
                     // tbc0: the prefetch was launched at listen-start (start arm); consume it here.
                     var ctxPrefetch2 = _ctxSequencer?.RecordingStopped();
 
-                    var micStopSw2 = System.Diagnostics.Stopwatch.StartNew();
-                    var samples2 = await _warmRecorder!.FinishSessionAsync(evt.Timestamp, ct);
-                    micStopSw2.Stop();
-                    timing2.MicStopMs = (int)micStopSw2.ElapsedMilliseconds;
+                    var (samples2, tailMs2, micStopMs2) = await _warmRecorder!.FinishSessionAsync(evt.Timestamp, ct);
+                    timing2.MicTailMs = tailMs2;
+                    timing2.MicStopMs = micStopMs2;
                     WarnIfSessionSilent(samples2, _currentSessionId);
                     _sounds.PlayStop();
                     _lastCaptureEndUtc = DateTimeOffset.UtcNow;
+                    RefreshMicrophone();
 
                     var trimSw2 = System.Diagnostics.Stopwatch.StartNew();
                     var trimmed2 = TrimForTranscription(samples2, _currentSessionId, out var trimRemovedMs2);

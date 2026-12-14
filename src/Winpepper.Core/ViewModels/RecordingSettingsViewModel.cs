@@ -32,7 +32,7 @@ public sealed class RecordingSettingsViewModel : INotifyPropertyChanged
         _validator = validator ?? new NullHotkeyValidator();
         _holdHotkey = initial.HoldHotkey;
         _toggleHotkey = initial.ToggleHotkey;
-        _micDeviceId = initial.MicDeviceId;
+        _micDeviceId = initial.MicDeviceId ?? "";
         _playSounds = initial.PlaySounds;
         _speakerFilterEnabled = initial.SpeakerFilterEnabled;
         _postPasteLearningEnabled = initial.PostPasteLearningEnabled;
@@ -84,7 +84,7 @@ public sealed class RecordingSettingsViewModel : INotifyPropertyChanged
         get => _micDeviceId;
         set
         {
-            if (_micDeviceId == value) return;
+            if (string.Equals(_micDeviceId, value, StringComparison.OrdinalIgnoreCase)) return;
             _micDeviceId = value;
             CommitDurable(s => s with { MicDeviceId = value });
             Raise(nameof(MicDeviceId));
@@ -94,7 +94,7 @@ public sealed class RecordingSettingsViewModel : INotifyPropertyChanged
     // Onboarding already persisted this choice through the shared writer.
     public void AdoptMicrophone(string id)
     {
-        if (_micDeviceId == id) return;
+        if (string.Equals(_micDeviceId, id, StringComparison.OrdinalIgnoreCase)) return;
         _micDeviceId = id;
         Raise(nameof(MicDeviceId));
     }

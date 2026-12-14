@@ -25,6 +25,9 @@ public interface IWarmAudioRecorder : IDisposable
     /// </summary>
     event Action? CaptureRecovered;
 
+    /// <summary>Apply the latest microphone selection when no session is active.</summary>
+    void RefreshMicrophone();
+
     /// <summary>Begin a session, seeding up to <paramref name="includePrerollMs"/>
     /// milliseconds of already-captured audio. Returns the pre-roll milliseconds
     /// ACTUALLY seeded (0 when prewarm is off; less than requested when the ring

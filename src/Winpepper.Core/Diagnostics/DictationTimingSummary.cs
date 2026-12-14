@@ -49,6 +49,7 @@ public sealed class DictationTimingSummary
     public string Outcome { get; set; } = "completed";  // completed|pending|silent|failed|empty
 
     public int? RecordMs { get; set; }
+    public int? MicTailMs { get; set; }
     public int? MicStopMs { get; set; }
     public int? TrimMs { get; set; }
     public int? TrimRemovedMs { get; set; }
@@ -144,6 +145,7 @@ public sealed class DictationTimingSummary
         AppendOptMs(sb, "head_speech_at", HeadSpeechAtMs);
         if (HeadClipped is bool clipped)
             sb.Append(" head_clipped=").Append(clipped ? "true" : "false");
+        AppendOptMs(sb, "mic_tail", MicTailMs);
         AppendCoreMs(sb, "mic_stop", MicStopMs);
         AppendCoreMs(sb, "trim", TrimMs);
         AppendOptMs(sb, "trim_removed", TrimRemovedMs);

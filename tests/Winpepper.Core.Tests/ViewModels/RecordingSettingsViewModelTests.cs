@@ -38,6 +38,23 @@ public class RecordingSettingsViewModelTests
     }
 
     [Fact]
+    public void AdoptMicrophonePublishesOnceWithoutRewritingOnboardingSettings()
+    {
+        var writer = new FakeWriter();
+        var vm = new RecordingSettingsViewModel(new AppSettings { MicDeviceId = null! }, writer);
+        vm.MicDeviceId.ShouldBe("");
+        var changes = new List<string?>();
+        vm.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        vm.AdoptMicrophone("Yeti");
+        vm.AdoptMicrophone("Yeti");
+        vm.MicDeviceId = "YETI";
+        vm.MicDeviceId.ShouldBe("Yeti");
+        changes.ShouldBe(new[] { nameof(vm.MicDeviceId) });
+        writer.WriteCount.ShouldBe(0);
+        writer.FlushCount.ShouldBe(0);
+    }
+
+    [Fact]
     public void Initial_Values_Come_From_AppSettings()
     {
         var s = new AppSettings { HoldHotkey = "Ctrl+Alt+D", MicDeviceId = "abc", PlaySounds = false };
